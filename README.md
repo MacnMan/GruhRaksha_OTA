@@ -7,6 +7,31 @@ Every device in the field reads the files in this repo to decide whether to
 update itself. **Anything pushed to `main` reaches all field devices on their
 next reboot.**
 
+## Current release: v2 — why the firmware was updated
+
+**Problem:** The MQTT broker `mqtt.macnman.com` was changed to require a
+**username and password**. Firmware v1 connects to the broker without any
+login, so after the broker change every v1 device in the field was rejected
+(MQTT error 5 — *not authorized*). The devices kept detecting gas locally
+(LED + buzzer), but **no data, alarms or heartbeats reached the server**, and
+the green network LED stayed off.
+
+**Fix in v2:**
+- The firmware now sends the broker username and password when it connects.
+- The boot log prints the firmware version and the MQTT username in use.
+- If the broker rejects the login, the log says so clearly
+  ("MQTT login rejected — check broker username/password").
+
+**Why OTA:** About 100 devices were already installed on site. Instead of
+re-flashing each one by hand, v2 was published here. v1 checks this repo at
+boot even when MQTT fails, so a single power-cycle lets every device download
+v2, reboot, and reconnect to the broker.
+
+**Testing before release:** v2 was first published in a separate test repo. A
+desk device running v1 (pointed at that test repo) downloaded v2 over OTA,
+rebooted, logged in to the broker and confirmed the new firmware healthy. Only
+then was v2 published here.
+
 ## Files
 
 | File | Purpose |
