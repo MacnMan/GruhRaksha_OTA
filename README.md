@@ -7,39 +7,48 @@ Every device in the field reads the files in this repo to decide whether to
 update itself. **Anything pushed to `main` reaches all field devices on their
 next reboot.**
 
-## Current release: v2 — why the firmware was updated
+## Current state (15 Dec 2026)
 
-**Problem:** The MQTT broker `mqtt.macnman.com` was changed to require a
-**username and password**. Firmware v1 connects to the broker without any
-login, so after the broker change every v1 device in the field was rejected
-(MQTT error 5 — *not authorized*). The devices kept detecting gas locally
-(LED + buzzer), but **no data, alarms or heartbeats reached the server**, and
-the green network LED stayed off.
+| File | Content |
+|---|---|
+| `Firmware_Version` | **`1`**: on purpose, so no device updates (see below) |
+| `GasDetector_C3.ino.bin` | Firmware **v3** (Flash Mode DIO) |
 
-**Fix in v2:**
-- The firmware now sends the broker username and password when it connects.
-- The boot log prints the firmware version and the MQTT username in use.
-- If the broker rejects the login, the log says so clearly
-  ("MQTT login rejected — check broker username/password").
+**Keep `Firmware_Version` at 1.** Do not raise it while v2 devices are in the field.
 
-**Why OTA:** About 100 devices were already installed on site. Instead of
-re-flashing each one by hand, v2 was published here. v1 checks this repo at
-boot even when MQTT fails, so a single power-cycle lets every device download
-v2, reboot, and reconnect to the broker.
+## Why: v2 cannot update itself
 
-**Testing before release:** v2 was first published in a separate test repo. A
-desk device running v1 (pointed at that test repo) downloaded v2 over OTA,
-rebooted, logged in to the broker and confirmed the new firmware healthy. Only
-then was v2 published here.
+v2 (released 23 Nov 2026) was built with Flash Mode **QIO**. The field devices
+have the **DIO** bootloader from the July production build. In that combination
+v2 runs, but it cannot read its own flash memory back correctly:
 
-## Files
+- **Wi-Fi lost after a power cut:** at start-up v2 reads garbage instead of the
+  saved Wi-Fi details, so the settings memory is wiped.
+- **No over-the-air update:** v2 downloads and writes the new firmware correctly,
+  but its check reads it back wrongly and rejects it
+  (`image at 0x10000 has invalid magic byte`, `err=0x1503`). The device then
+  restarts and, as above, loses its Wi-Fi.
+
+So if `Firmware_Version` is above 2, every v2 device downloads, fails, restarts
+and loses its Wi-Fi each time the customer sets it up. v2 devices can only be
+moved to v3 by **cable**.
+
+The v2 rollout was paused on 14 Dec 2026 by setting `Firmware_Version` back to 1.
+
+## Firmware v3
+
+- Wi-Fi details are read back and checked after saving, and a backup copy is
+  kept in a second flash area; if the main copy is lost, v3 restores it.
+- Built with Flash Mode **DIO**, matching the field bootloader.
+- Bench tests (15 Dec 2026): v1 -> v3 over the air **passed** (Wi-Fi kept, MQTT
+  connected); v2 -> v3 over the air **failed** for the reason above.
+
+## Files and URLs
 
 | File | Purpose |
 |---|---|
-| `Firmware_Version` | One whole number: the latest firmware version (e.g. `2`). No `.txt` extension, no other text. |
-| `GasDetector_C3.ino.bin` | The firmware app binary for that version. |
-
-The firmware uses these exact raw URLs:
+| `Firmware_Version` | One whole number, no `.txt` extension, no other text. |
+| `GasDetector_C3.ino.bin` | The firmware app binary. |
 
 ```
 https://raw.githubusercontent.com/MacnMan/GruhRaksha_OTA/main/Firmware_Version
@@ -48,45 +57,40 @@ https://raw.githubusercontent.com/MacnMan/GruhRaksha_OTA/main/GasDetector_C3.ino
 
 ## How a device updates
 
-1. At boot, after Wi-Fi connects, the device downloads `Firmware_Version`
-   (once per boot).
-2. If that number is **greater** than its own `FIRMWARE_VERSION`, it downloads
-   `GasDetector_C3.ino.bin` into the inactive OTA partition and reboots into it.
-3. The new firmware is on trial until it connects to the MQTT broker; then it
-   is marked healthy and rollback is cancelled.
-4. If the download fails, the device reboots and tries again on the next boot.
+1. At boot, after Wi-Fi connects, the device reads `Firmware_Version` (once per boot,
+   and again after new Wi-Fi details are set).
+2. If that number is **greater** than its own version, it downloads
+   `GasDetector_C3.ino.bin` into the spare OTA partition and restarts into it.
+3. The new firmware marks itself healthy when it reaches the MQTT broker.
+4. If the download or the check fails, the device restarts and tries again later.
 
-A full update takes about 30 seconds on a normal Wi-Fi connection.
+The firmware has no automatic rollback: a version that crashes at start-up cannot
+go back by itself.
 
 ## Version history
 
 | Version | Date | Changes |
 |---|---|---|
-| 1 | — | First field release (MQTT without login). |
-| 2 | 2026-11-23 | MQTT broker `mqtt.macnman.com` now requires a username/password; firmware sends the login. Firmware version / MQTT username printed at boot; clear log message when the broker rejects the login. |
+| 1 | 8 Jul 2026 | First field release (MQTT without login). Flash Mode DIO. |
+| 2 | 23 Nov 2026 | MQTT broker login. **Built QIO by mistake**: loses Wi-Fi after a power cut and cannot update over the air. Rollout paused 14 Dec 2026. |
+| 3 | 14 Dec 2026 | Wi-Fi save check + backup copy. Flash Mode DIO. In this repo, not offered to devices (version stays 1). |
 
-## Releasing a new version
+## Building a release
 
-1. In `GasDetector_C3.ino`, increase `FIRMWARE_VERSION` by 1.
-2. Build in Arduino IDE (Arduino ESP32 core 2.0.17) with:
-   - Board: **ESP32C3 Dev Module**
-   - USB CDC on Boot: **Disabled** (GPIO19 is the buzzer)
-   - Partition Scheme: **Minimal SPIFFS (1.9MB APP with OTA/190KB SPIFFS)**
-3. **Sketch → Export Compiled Binary** and take `GasDetector_C3.ino.bin`
-   (the app binary — not `merged`, `bootloader` or `partitions`).
-4. Test first: put the files in a separate test repo and update one desk device
-   whose firmware points to that repo.
-5. Upload the new `GasDetector_C3.ino.bin` here **first**, then change
-   `Firmware_Version` to the new number.
-6. Power-cycle devices (or wait for their next reboot) to pick up the update.
+Arduino IDE, Arduino ESP32 core 2.0.17:
+- Board: **ESP32C3 Dev Module**
+- Flash Mode: **DIO** (never QIO)
+- USB CDC on Boot: **Disabled** (GPIO19 is the buzzer)
+- Partition Scheme: **Minimal SPIFFS (1.9MB APP with OTA/190KB SPIFFS)**
+
+Use `GasDetector_C3.ino.bin` from **Sketch -> Export Compiled Binary** (the app
+binary, not `merged`, `bootloader` or `partitions`). Test on a desk device with the
+field DIO bootloader before anything goes here.
 
 ## Rules
 
-- Keep this repo **public**. Devices download without a login; a private repo
-  returns 404 and no device can update.
+- Keep this repo **public**. Devices download without a login.
 - Do not rename the files or move them out of the repo root.
-- Never lower `Firmware_Version`; devices only update to a higher number.
-- The binary must fit the 1.9 MB OTA slot and be built with the same partition
-  scheme as the devices. A different scheme cannot be changed over the air.
-- Do not delete `GasDetector_C3.ino.bin` while `Firmware_Version` is higher than
-  the devices' version — they would retry and fail on every boot.
+- Upload the `.bin` first, wait about 10 minutes for the GitHub cache, then change
+  `Firmware_Version`.
+- The binary must fit the 1.9 MB OTA slot and use the same partition scheme.
